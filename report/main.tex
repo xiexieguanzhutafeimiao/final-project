@@ -186,7 +186,9 @@ logit scale & exp(4.60517) = 100.0 \\
 数据 & data.csv & 20,000 行源记录 \\
 数据 & demo\_data/cases.json & 10 图 + 10 案例 \\
 参考 & demo\_data/reference.npz & 教师 FP32 嵌入 \\
-输出 & demo\_data/similarity\_matrix.png & 10 $\times$ 10 相似度图 \\
+输出 & similarity\_matrix.png & 10 $\times$ 10 相似度图 \\
+输出 & gallery\_overview.png & 10 对图文缩略图 \\
+输出 & text\_query\_result.png / image\_query\_result.png & 双向检索结果 \\
 \hline
 \end{tabular}
 \caption{输入资产与本报告所用输出的实测规模。}
@@ -204,9 +206,32 @@ logit scale & exp(4.60517) = 100.0 \\
     \label{fig:sim}
 \end{figure}
 
-\subsection{自定义查询实测}
+\subsection{图库与检索结果可视化}
 
-除校验集外，还实测了两个任意查询。文本查询 ``a person riding a bicycle'' 返回了图库中对应的人物图片路径；把 \texttt{demo\_data/images/n24\_03abf0c4-\ldots.jpg} 作为图片查询，返回 headline ``Preserving the Past for Museum Visitors of the Future''，与图库标注一致。两条命令均正常输出、无异常。
+图~\ref{fig:gallery} 展示 10 个 demo 图文对（图片 $I1$--$I10$ 与对应 headline），这是检索的候选集合，所有查询都在这 10 个候选里排序。
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.98\linewidth]{figs/gallery_overview.png}
+    \caption{Demo 图库：10 张图片与各自配对的 headline，编号 $I1$--$I10$ 与相似度矩阵的行一一对应。}
+    \label{fig:gallery}
+\end{figure}
+
+图~\ref{fig:t2i} 与图~\ref{fig:i2t} 分别展示两个方向的检索结果，均取图库第 5 对（Airbnb 相关新闻）做查询。文本查询（该对的 caption+headline）正确返回图片 $I5$，图片查询（$I5$）正确返回文本 $T5$，两者余弦相似度均为 \textbf{0.7797}。同一图文对在两个方向都被排到第一位，与对比损失的对称性一致。
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.88\linewidth]{figs/text_query_result.png}
+    \caption{文找图：用 $T5$ 的文本查询，Top-1 返回 $I5$，相似度 0.7797。}
+    \label{fig:t2i}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.92\linewidth]{figs/image_query_result.png}
+    \caption{图找文：用 $I5$ 作为查询图片，Top-1 返回 $T5$ 的 caption 与 headline，相似度 0.7797。}
+    \label{fig:i2t}
+\end{figure}
+
+此外用图库外的任意文本 ``a person riding a bicycle'' 实测，命令正常返回一张图片路径；由于 demo 图库并无自行车主题图片，该结果只是候选中最接近的一项，不能据此判断模型泛化能力。
 
 \section{Discussion}
 
@@ -216,7 +241,7 @@ logit scale & exp(4.60517) = 100.0 \\
 
 \textbf{两个塔的差别。} 图像塔 50 个 token、头数 12、宽 768；文本塔 77 个 token、头数 8、宽 512，且必须用因果注意力防止未来 token（包括后续 PAD）影响 EOT 位置。两塔最后都投影到 512 维单位向量，这样才能直接点积当余弦相似度。
 
-\textbf{贡献与所用辅助。} 本人独立补全了 45 个 TODO Step、生成相似度矩阵图、运行全部校验与两个自定义查询、撰写本报告；WorkBuddy AI（腾讯混元 Hy）协助解释各 Step 的语义、排查 EOT 池化写法、整理报告文字；权重、数据、预处理脚本、测试脚本与教师参考均由课程提供，未修改。环境为 Windows 11、Python 3.13.14、NumPy 2.4.6、Pillow 12.2.0，CPU 即可，无 GPU、无第三方深度学习框架。
+\textbf{贡献与所用辅助。} 本人独立补全了 45 个 TODO Step、生成四张结果图（图库概览、相似度矩阵、两个方向的检索结果）、运行全部校验与自定义查询、撰写本报告；WorkBuddy AI（腾讯混元 Hy）协助解释各 Step 的语义、排查 EOT 池化写法、整理报告文字；权重、数据、预处理脚本、测试脚本与教师参考均由课程提供，未修改。环境为 Windows 11、Python 3.13.14、NumPy 2.4.6、Pillow 12.2.0，CPU 即可，无 GPU、无第三方深度学习框架。
 
 \textbf{局限与改进。} 当前相似度矩阵只覆盖 10 个 demo 样本，若要评估泛化需用 \texttt{--full-gallery} 配合恢复出的 20,000 候选（依赖教师特征文件）。GELU 用 Python 循环逐元素算 \texttt{math.erf}，对大批量较慢，可换成向量化实现但需重新核对数值容差。交互检索每次启动都要加载 584.6 MB 权重，可缓存特征到磁盘加快后续查询。
 
