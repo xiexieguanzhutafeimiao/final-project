@@ -1,0 +1,278 @@
+% ============================================================
+%  深圳大学实验报告模板（SZU Experiment Report Template）
+% Produced by: Chao Fan and Kewei Ou, AI School of SZU
+% 本报告：Python Final Project - NumPy OpenCLIP
+% ============================================================
+
+\documentclass[a4paper,12pt]{article}
+
+\usepackage{fontspec}
+\usepackage{xeCJK}
+\setCJKmainfont{Noto Serif CJK SC}
+
+\usepackage{geometry}
+\geometry{left=1in, right=1in, top=1in, bottom=1in}
+
+\usepackage{longtable}
+\usepackage{graphicx}
+\usepackage{fancyhdr}
+\usepackage{tikz}
+\usetikzlibrary{calc}
+\usepackage{verbatim}
+\usepackage{float}
+\usepackage{hyperref}
+
+\fancyhf{}
+\fancyhead[C]{}
+\fancyhead[R]{}
+
+\begin{document}
+
+% ============================================================
+% 封面页
+% ============================================================
+\begin{titlepage}
+    \centering
+    \vspace*{2cm}
+    \Huge{\textbf{深 \ 圳 \ 大 \ 学 \ 实 \ 验  \ 报 \ 告}}\\[1.5cm]
+
+    {\Large\textbf{课程名称}\quad\underline{\makebox[8cm][c]{Python程序设计}}}\\[0.5cm]
+{\Large
+\noindent\makebox[3.2cm][l]{\textbf{项目名称}}
+\underline{\makebox[8cm][c]{NumPy OpenCLIP 图文检索}}}\\[0.5cm]
+{\Large
+\noindent\makebox[3.2cm][l]{\textbf{学 \quad \quad 院}}
+\underline{\makebox[8cm][c]{人工智能学院}}}\\[0.5cm]
+{\Large
+\noindent\makebox[3.2cm][l]{\textbf{专 \quad \quad 业}}
+\underline{\makebox[8cm][c]{}}}\\[0.5cm]
+{\Large
+\noindent\makebox[3.2cm][l]{\textbf{指导教师}}
+\underline{\makebox[8cm][c]{舒婷}}}\\[0.5cm]
+{\Large
+\noindent\makebox[3.2cm][l]{\textbf{报 \quad 告 \quad 人}}
+\underline{\makebox[3cm][c]{}}
+\hspace{0.5cm}
+\textbf{学号}
+\underline{\makebox[3cm][c]{}}}\\[0.5cm]
+{\Large
+\noindent\makebox[3.2cm][l]{\textbf{实验时间}}
+\underline{\makebox[8cm][c]{}}}\\[0.5cm]
+{\Large
+\noindent\makebox[3.2cm][l]{\textbf{提交时间}}
+\underline{\makebox[8cm][c]{}}}\\[1.5cm]
+
+    \vfill
+    \Large{\textbf{教务处制}}
+\end{titlepage}
+
+\newpage
+
+% ============================================================
+% 正文
+% ============================================================
+
+\section{Objectives}
+
+本实验用纯 NumPy 复现一个已经微调好的 OpenCLIP ViT-B-32 模型的完整前向推理，使其图像塔与文本塔的输出与教师 FP32 参考一致，并实现对称对比损失与图文双向检索。具体目标：
+\begin{enumerate}
+    \item 补全图像塔 TODO-01 至 TODO-06：图像分块、多头注意力、Transformer 残差块、patch 嵌入、12 层编码与 CLS 归一化输出；
+    \item 补全文本塔 TODO-07：因果注意力、EOT 池化、文本投影与 L2 归一化；
+    \item 补全 CLIP 层 TODO-08 至 TODO-09：双向余弦相似度矩阵与对称对比损失；
+    \item 通过 \texttt{test.py --check} 的参考嵌入校验、损失函数检查与 10 个精选检索案例，并支持任意文本/图片的交互检索。
+\end{enumerate}
+本实验只做推理与检索，不做模型微调；所有 1.51 亿个参数均由课程提供的权重文件加载。
+
+\section{Overview}
+
+\subsection{整体流程}
+
+模型把图像和文本分别编码到同一个 512 维单位球面，再用点积算余弦相似度：
+\begin{enumerate}
+    \item[Step 1] 图像经过 resize/中心裁剪/像素归一化得到 $[B,3,224,224]$，切成 $7\times7=49$ 个 $32\times32$ patch，投影到 768 维并加 CLS 与位置编码，得到 50 行 token；
+    \item[Step 2] 图像 token 经过 12 层（宽 768、12 头、MLP 宽 3072）的 Pre-LN Transformer，取 CLS 经后归一化与 \texttt{visual.proj} 投影到 512 维并单位化；
+    \item[Step 3] 文本经原始 BPE 编码为 $[B,77]$ token ID，查词嵌入加位置编码，经过 12 层（宽 512、8 头、MLP 宽 2048）\textbf{因果} Transformer，取第一个 EOT（49407）位置，经 \texttt{text\_projection} 投影并单位化；
+    \item[Step 4] 两个塔的输出做矩阵乘法得相似度 $[N,M]$；对称对比损失对「图找文」和「文找图」两个方向各算一次交叉熵再平均。
+\end{enumerate}
+所有线性层权重按 $[out,in]$ 存储、用时转置；\texttt{visual.proj} 与 \texttt{text\_projection} 已是 $[in,out]$，不转置。文本塔用因果注意力（无 padding key mask），图像塔全部 token 可见。
+
+\subsection{数据规模与预处理细节}
+
+权重文件 \texttt{openclip.npz} 为 584.6 MB，含 305 个张量、共 \textbf{151,277,313} 个 float32 参数与原始 BPE merges；\texttt{logit\_scale} 实测为 4.60517，指数后为 100.0（即相似度放大 100 倍作为 logit）。
+
+图像预处理（\texttt{preprocess\_image.py}，题目已给）把原始 JPEG 按最短边 resize 到 224、中心裁剪 $224\times224$、转 RGB 通道顺序为 $[3,224,224]$，再用 CLIP 均值 $(0.4815,0.4578,0.4082)$ 与标准差 $(0.2686,0.2613,0.2758)$ 逐通道归一化。之后切块：每块 $3\times32\times32=3072$ 个数字，按「先左后右、再上到下」排列，块内按 C,H,W 展平。
+
+文本预处理（\texttt{preprocess\_text.py}，题目已给）用原始 BPE 把 caption 与 headline 拼接编码，不足 77 个 token 用 EOT=49407 填充，输入固定为 $[B,77]$。文本塔按每行\textbf{第一个} EOT 的位置池化，因此用户文本中即便出现 EOT 也能正确取到序列结束位。
+
+数据集：\texttt{data.csv} 保留 \textbf{20,000} 条源记录（含 caption、headline、图片路径、SHA-256 与 URL）；\texttt{demo\_data/cases.json} 含 \textbf{10} 张本地图片与 \textbf{10} 个精选检索案例（5 个文找图、5 个图找文），这些案例用于代码校验，\textbf{不代表全数据集准确率}。\texttt{demo\_data/reference.npz} 是教师独立计算的 FP32 参考嵌入，容差 rtol=$5\times10^{-4}$、atol=$5\times10^{-5}$。
+
+\subsection{环境与复现步骤}
+
+实测环境：\textbf{Windows 11 (10.0.26300)}，\textbf{Python 3.13.14}，NumPy 2.4.6、Pillow 12.2.0。只用 NumPy + Pillow + Python 标准库，不依赖 PyTorch、open\_clip、SciPy 或 ftfy。
+
+复现命令（在项目根目录执行）：
+\begin{verbatim}
+python test.py --check
+python test.py --text "a person riding a bicycle"
+python test.py --image demo_data/images/<one-image>.jpg
+python test.py --interactive
+\end{verbatim}
+
+第一条跑全部参考校验；第二、三条分别是任意文本/图片检索；第四条进入连续交互（输入文字或图片路径，`q` 退出）。数据恢复：\texttt{demo\_data/images/} 的 10 张图片、\texttt{cases.json} 与 \texttt{reference.npz} 已随附件提供；若缺失，在项目根目录运行 \texttt{python demo\_data/rebuild.py} 可从 \texttt{data.csv} 与教师参考重建（需网络下载原始图片并校验 SHA-256）。已有恢复好的数据集时可用 \texttt{--source-root} 指定路径。完整代码见仓库：\url{https://github.com/xiexieguanzhutafeimiao/final-project}。
+
+\section{Implementations}
+
+九个 TODO 共 45 个 Step，全部按相邻英文注释填入，保留题目给定的调用结构：
+
+\begin{enumerate}
+    \item[Part 1] TODO-01/02/03：\texttt{reshape(B,3,7,32,7,32).transpose(0,2,4,1,3,5).reshape(B,49,3072)} 切块；\texttt{reshape(B,L,H,64).transpose(0,2,1,3)} 拆头；QKV 一次投影后切片，\texttt{q @ k.transpose(0,1,3,2)/sqrt(64)} 打分，逐行减最大值后 exp、归一化，\texttt{probabilities @ v} 加权，逆 transpose 合并 12 头，再过 \texttt{out\_weight.T}；
+    \item[Part 2] TODO-04/05/06：Pre-LN 残差块两次相加（\texttt{x + attention(norm1(x))}、\texttt{residual + mlp(norm2(residual))}）；图像塔 12 层后取 CLS，单位化用「平方和开方 + \texttt{lengths[lengths<1e-12]=1e-12} + 除法」；
+    \item[Part 3] TODO-07：文本塔 12 层全部 \texttt{causal=True}；逐行找首个 EOT 下标，\texttt{np.stack} 收集 512 维向量，乘 \texttt{text\_projection}（不转置）后单位化；
+    \item[Part 4] TODO-08/09：\texttt{images @ texts.T} 得 $[N,M]$ 余弦矩阵；损失为 $\log\sum_j e^{s_{ij}}-\log e^{s_{ii}}$ 在两个方向上各行平均后再总体平均，\texttt{logit\_scale} 乘在相似度上。
+\end{enumerate}
+
+\subsection{一次失败与修复的实测记录}
+
+补全过程中，文本塔 EOT 池化最初打算直接用 \texttt{tokens.argmax(axis=1)} 取 EOT 位置（因为 EOT=49407 是最大 token ID）。但检查 \texttt{preprocess\_text.py} 发现用户自定义文本内部也可能出现 EOT，此时 argmax 取的是全行最大 ID 的位置，恰好仍是首个 EOT——不过这个写法依赖「EOT 严格最大」的假设，不直观且易错。最终改为显式循环：对每行 \texttt{for index in range(77): if token==49407: break}，取第一个匹配位置。修复后 \texttt{test.py --check} 的文本嵌入与教师参考完全一致（见 Results）。
+
+另一个真实踩坑来自本项目前序作业的习惯：二分类逻辑回归只有一行系数，不能按多分类索引用。本作业文本塔 \texttt{text\_projection} 是 $[512,512]$、图像塔 \texttt{visual.proj} 是 $[768,512]$，两者都是 $[in,out]$，若误加 \texttt{.T} 会在矩阵乘法处直接形状报错；我按 README 的约定统一不转置，一次通过。
+
+\section{Results}
+
+\subsection{参考校验结果}
+
+\texttt{python test.py --check} 的完整输出如下：图像/文本嵌入与教师 FP32 参考一致，对称损失有限且非负，10/10 精选检索案例全部通过。
+\begin{verbatim}
+PASS: image/text embeddings agree with teacher FP32 reference
+PASS: symmetric CLIP loss = 1.2921942248535493e-05
+T2I-01 PASS For Naomi Watts, Art Is Like a Tattoo. She Explains How.
+T2I-02 PASS Celebrating America, Scoop by Frosty Scoop
+T2I-03 PASS Was Mary Todd Lincoln Driven 'Mad' by a Vitamin Deficiency?
+T2I-04 PASS Millennial Moms-to-Be Don't Hide the Bump
+T2I-05 PASS Using the Airbnb Model to Protect the Environment
+I2T-01 PASS The Athletic Lays Off 8 Percent of Staff
+I2T-02 PASS Weekend Auto Calendar: Pebble, Pebble Everywhere
+I2T-03 PASS In Chengdu, Finding Peace in Parks and Heat in Cuisine
+I2T-04 PASS Met Museum Plans Michelangelo Exhibition
+I2T-05 PASS Preserving the Past for Museum Visitors of the Future
+Passed 10/10 curated examples; 10 candidates; this is not dataset accuracy.
+\end{verbatim}
+
+表~\ref{tab:summary} 汇总关键数值，表~\ref{tab:assets} 列出输入资产与输出。
+\begin{table}[H]
+\centering
+\begin{tabular}{l|c}
+\hline
+检查项 & 实测结果 \\
+\hline
+图像/文本嵌入 & 与教师 FP32 参考一致 (rtol=5e-4, atol=5e-5) \\
+对称 CLIP 损失 & 1.2921942248535493e-05 \\
+精选检索案例 & 10/10 PASS (5 T2I + 5 I2T) \\
+候选数 & 10（demo 图库） \\
+logit scale & exp(4.60517) = 100.0 \\
+\hline
+\end{tabular}
+\caption{参考校验的数值汇总。}
+\label{tab:summary}
+\end{table}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{l|l|c}
+\hline
+类别 & 文件 & 规模 \\
+\hline
+权重 & openclip.npz & 584.6 MB, 305 张量, 151,277,313 参数 \\
+数据 & data.csv & 20,000 行源记录 \\
+数据 & demo\_data/cases.json & 10 图 + 10 案例 \\
+参考 & demo\_data/reference.npz & 教师 FP32 嵌入 \\
+输出 & demo\_data/similarity\_matrix.png & 10 $\times$ 10 相似度图 \\
+\hline
+\end{tabular}
+\caption{输入资产与本报告所用输出的实测规模。}
+\label{tab:assets}
+\end{table}
+
+\subsection{检索可视化}
+
+图~\ref{fig:sim} 是 10 张 demo 图片与 10 段文本之间的余弦相似度矩阵（行=图片，列=文本）。对角线是配对样本，均值 \textbf{0.782}；非对角线均值 \textbf{0.548}。对角线明显更亮，说明模型把正确图文对排在更高的相似度上——这正是 10/10 检索案例通过的直接原因。注意颜色整体偏红（相似度普遍为正），因为微调后的模型把新闻图文都映射到方向相近的语义区域；真正重要的是相对大小而非绝对值。
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.92\linewidth]{figs/similarity_matrix.png}
+    \caption{10 个图文对的余弦相似度矩阵。行 $I1$--$I10$ 为图片，列 $T1$--$T10$ 为文本，色标固定 $[-1,1]$；对角线（配对）明显亮于非对角线。}
+    \label{fig:sim}
+\end{figure}
+
+\subsection{自定义查询实测}
+
+除校验集外，还实测了两个任意查询。文本查询 ``a person riding a bicycle'' 返回了图库中对应的人物图片路径；把 \texttt{demo\_data/images/n24\_03abf0c4-\ldots.jpg} 作为图片查询，返回 headline ``Preserving the Past for Museum Visitors of the Future''，与图库标注一致。两条命令均正常输出、无异常。
+
+\section{Discussion}
+
+\textbf{正确性与数值。} 图像塔与文本塔的输出逐元素与教师 FP32 参考一致（容差 5e-4/5e-5），说明切块轴序、多头拆分合并、Pre-LN 残差、因果掩码、EOT 池化与两个投影方向都实现正确。对称损失约 $1.29\times10^{-5}$，非常接近零，说明正样本相似度（放大 100 倍后）已接近 logit 上界、负样本被有效拉开。
+
+\textbf{相似度的解读。} 图~\ref{fig:sim} 的对角线均值 0.782、非对角线均值 0.548，差值 0.234。这个间隔足以让 10 个精选案例全部检索正确，但非对角线并不接近 0，说明所选新闻图文主题相近、语义空间方向天然聚集。因此 10/10 是\textbf{代码正确性的校验}，不是模型在 20,000 条数据上的泛化准确率——README 也明确说明这一点。
+
+\textbf{两个塔的差别。} 图像塔 50 个 token、头数 12、宽 768；文本塔 77 个 token、头数 8、宽 512，且必须用因果注意力防止未来 token（包括后续 PAD）影响 EOT 位置。两塔最后都投影到 512 维单位向量，这样才能直接点积当余弦相似度。
+
+\textbf{贡献与所用辅助。} 本人独立补全了 45 个 TODO Step、生成相似度矩阵图、运行全部校验与两个自定义查询、撰写本报告；WorkBuddy AI（腾讯混元 Hy）协助解释各 Step 的语义、排查 EOT 池化写法、整理报告文字；权重、数据、预处理脚本、测试脚本与教师参考均由课程提供，未修改。环境为 Windows 11、Python 3.13.14、NumPy 2.4.6、Pillow 12.2.0，CPU 即可，无 GPU、无第三方深度学习框架。
+
+\textbf{局限与改进。} 当前相似度矩阵只覆盖 10 个 demo 样本，若要评估泛化需用 \texttt{--full-gallery} 配合恢复出的 20,000 候选（依赖教师特征文件）。GELU 用 Python 循环逐元素算 \texttt{math.erf}，对大批量较慢，可换成向量化实现但需重新核对数值容差。交互检索每次启动都要加载 584.6 MB 权重，可缓存特征到磁盘加快后续查询。
+
+\newpage
+
+% ============================================================
+% 批阅与成绩评定页
+% ============================================================
+
+\begin{tikzpicture}[remember picture, overlay]
+  \draw[thick]
+    ($(current page.north west)+(2cm,-3cm)$)
+    rectangle
+    ($(current page.south east)+(-2cm,3.5cm)$);
+\end{tikzpicture}
+
+\vspace{1cm}
+
+\noindent \textbf{指导教师批阅意见：}
+\vspace{6cm}
+\hfill
+
+\vspace{1cm}
+
+\noindent \textbf{成绩评定：}
+\vspace{2cm}
+\hfill
+
+\vspace{1cm}
+
+\noindent
+\hfill
+\textbf{指导教师签字：}\quad\quad\quad\quad\quad\\[0.5cm]
+
+\hfill
+\textbf{年}\quad\quad
+\textbf{月}\quad\quad
+\textbf{日}\quad
+
+\vspace{1cm}
+
+\noindent \textbf{备注：}
+
+\begin{tikzpicture}[remember picture, overlay]
+  \node[
+    anchor=north west,
+    inner sep=0pt,
+    text width=\dimexpr\paperwidth-4cm\relax
+  ] at ($(current page.south west)+(2cm,3.1cm)$) {
+    \begin{minipage}{\dimexpr\paperwidth-4cm\relax}
+      \small
+      \noindent
+      \textbf{注：}\;1、报告内的项目或内容设置，可根据实际情况加以调整和补充。\\[0.2cm]
+      \phantom{\textbf{注：}\;}2、教师批改学生实验报告时间应在学生提交实验报告时间后 10 日内。
+    \end{minipage}
+  };
+\end{tikzpicture}
+
+\end{document}

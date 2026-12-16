@@ -1,0 +1,13 @@
+# 课程提供的大文件（README / GitHub 单文件 100MB 限制：不入库）
+openclip.npz
+data.csv
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# IDE 配置
+.idea/
+.vscode/
