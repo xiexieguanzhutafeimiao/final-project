@@ -20,6 +20,25 @@ gallery = demo['gallery']
 images = np.concatenate([model.encode_image(root / 'demo_data' / row['image']) for row in gallery])
 texts = model.encode_text([row['text'] for row in gallery])
 
+# Figure 0: cosine-similarity matrix for the 10 demo pairs
+scores_all = model.similarity(images, texts)
+fig, ax = plt.subplots(figsize=(8, 6.5), layout='constrained')
+im = ax.imshow(scores_all, cmap='RdBu_r', vmin=-1, vmax=1)
+ax.set_xticks(range(len(gallery))); ax.set_yticks(range(len(gallery)))
+ax.set_xticklabels([f"T{i+1}" for i in range(len(gallery))])
+ax.set_yticklabels([f"I{i+1}" for i in range(len(gallery))])
+ax.set_xlabel('Text candidates (caption + headline)')
+ax.set_ylabel('Image candidates')
+ax.set_title('CLIP cosine similarity on 10 demo pairs (image row i vs text column j)')
+for i in range(len(gallery)):
+    for j in range(len(gallery)):
+        ax.text(j, i, f'{scores_all[i, j]:.2f}', ha='center', va='center',
+                fontsize=8, color='black' if abs(scores_all[i, j]) < 0.6 else 'white')
+fig.colorbar(im, ax=ax, label='Cosine similarity')
+fig.savefig(out / 'similarity_matrix.png', dpi=160)
+plt.close(fig)
+print('SAVED similarity_matrix.png')
+
 # Figure 1: gallery overview with thumbnails and short headlines
 fig, axes = plt.subplots(2, 5, figsize=(15, 6.5), layout='constrained')
 for i, (ax, row) in enumerate(zip(axes.ravel(), gallery)):
